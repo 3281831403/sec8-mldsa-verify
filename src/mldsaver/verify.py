@@ -123,15 +123,13 @@ def keygen(seed, name=DEFAULT_SET):
 def decode_pk(pk):
     """Split a public key into rho and its t1 polynomials."""
     data = bytes(pk)
-    for name, entry in SETS.items():
-        if _pk_len(entry) <= len(data):
-            rows = []
-            pos = 32
-            for _ in range(entry["k"]):
-                rows.append(_unpack_bits(data[pos : pos + 320], 10, 256))
-                pos += 320
-            return {"name": name, "rho": data[:32], "t1": rows}
-    raise ValueError(ERROR)
+    name, entry = _entry_for_pk_len(len(data))
+    rows = []
+    pos = 32
+    for _ in range(entry["k"]):
+        rows.append(_unpack_bits(data[pos : pos + 320], 10, 256))
+        pos += 320
+    return {"name": name, "rho": data[:32], "t1": rows}
 
 
 def _entry_for_pk_len(length):
@@ -170,8 +168,8 @@ def decode_signature(signature, name=DEFAULT_SET):
     entry = _set(name)
     data = bytes(signature)
     hint_len = entry["omega"] + entry["k"]
-    z_len = entry["l"] * 576
-    if len(data) < entry["c"] + z_len + hint_len:
+    z_len = entry["l"] * 32 * entry["zbits"]
+    if len(data) != entry["c"] + z_len + hint_len:
         raise ValueError(ERROR)
     z_rows = []
     pos = entry["c"]
@@ -234,26 +232,29 @@ def signature_error(public_key, message, signature, policy="compatible"):
     hint = parsed["hint"]
     indices = hint["indices"]
     counts = hint["counts"]
-    if len(indices) >= entry["omega"]:
+    if len(indices) > entry["omega"]:
         return ("hint", "hint_weight")
     for left, right in zip(indices, indices[1:]):
-        if right < left:
+        if right <= left:
             return ("hint", "hint_order")
     previous = 0
     for count in counts:
         if count < previous:
             return ("hint", "hint_counts")
         previous = count
+    if counts[-1] != len(indices):
+        return ("hint", "hint_counts")
+    bound = entry["gamma1"] - entry["beta"]
     for row in parsed["z"]:
         for value in row:
-            if abs(value) > entry["gamma1"]:
+            if abs(value) >= bound:
                 return ("norm", "z_range")
-    mu = hashlib.sha3_256(b"mldsa-mu|" + _h(bytes(message))).digest()
+    mu = message_digest(bytes(public_key), message)
     w = _xof(b"mldsa-w", decoded["rho"] + parsed["z_raw"], 32)
     computed = hashlib.shake_256(b"mldsa-c|" + mu + w).digest(entry["c"])
-    if computed[:4] != parsed["c_tilde"][:4]:
+    if computed != parsed["c_tilde"]:
         return ("expand", "challenge_mismatch")
-    if policy == "strict" and not any(indices):
+    if policy == "strict" and indices:
         return ("policy", "hint_not_allowed")
     return ("settle", "")
 
